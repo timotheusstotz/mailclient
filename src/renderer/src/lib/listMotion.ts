@@ -30,14 +30,14 @@ const TOKEN_W = 40
 const TOKEN_H = 30
 /** Am Zeiger haengt das Briefchen so weit rechts unter der Spitze. */
 export const TOKEN_OFFSET = { x: 12, y: 10 }
-/**
- * Mindesthoehe des Kontrollpunkts ueber dem hoeheren Ende. Meist hebt ihn die
- * Flugstrecke hoeher: der Scheitel liegt etwa eine halbe Strecke ueber dem
- * Weg, das ergibt fast einen Halbkreis statt eines flachen Bogens.
- */
+/** Mindestabstand des Kontrollpunkts von der direkten Linie, damit auch ein kurzer Flug sichtbar bogt. */
 const ARC_LIFT = 150
 /** So nah darf der Scheitel an den oberen Fensterrand. */
 const ARC_TOP = 16
+/** Wie weit sich der Bogen von der direkten Linie abhebt, als Anteil der Strecke (0,5 waere ein Halbkreis). */
+const ARC_BULGE = 0.3
+/** Ein Wurf: sanft los, schnell in der Mitte, sanft an. Die App-Kurve rast los und kriecht dann - im Flug sah das ruckelig aus. */
+const FLY_EASE = 'cubic-bezier(0.45, 0, 0.25, 1)'
 
 export interface Point {
   x: number
@@ -197,8 +197,26 @@ export function useFlights(): Flight[] {
 
 function launch(count: number, life: number, run: (el: HTMLElement) => void): void {
   const id = nextFlight++
-  setFlights([...flights, { id, count, run }])
-  window.setTimeout(() => setFlights(flights.filter((f) => f.id !== id)), life)
+  let gone = false
+  const land = (): void => {
+    if (gone) return
+    gone = true
+    setFlights(flights.filter((f) => f.id !== id))
+  }
+  // Weg, sobald seine Bewegung fertig ist; der Timer ist nur das Netz, falls
+  // das Fenster nicht zeichnet (dann enden Animationen nie).
+  setFlights([
+    ...flights,
+    {
+      id,
+      count,
+      run: (el) => {
+        run(el)
+        void Promise.all(el.getAnimations().map((a) => a.finished)).then(land, land)
+      }
+    }
+  ])
+  window.setTimeout(land, life + 100)
 }
 
 /** Lage des Briefchens: Mitte auf `p`, dazu Drehung und Groesse. */
@@ -235,10 +253,20 @@ export function flyToTrash({ from, target, count }: TrashFlight): boolean {
   const to = centerOf(target)
   const lifted = { rotate: -6, scale: 1.1 }
   const landed = { rotate: -14, scale: 0.6 }
-  // Scheitel einer quadratischen Kurve: (from.y + 2 c + to.y) / 4. Er soll im Fenster bleiben.
-  const lift = Math.max(ARC_LIFT, Math.hypot(to.x - from.x, to.y - from.y))
-  const lowestControl = (4 * ARC_TOP - from.y - to.y) / 2
-  const control = { x: (from.x + to.x) / 2, y: Math.max(Math.min(from.y, to.y) - lift, lowestControl) }
+  // Der Bogen woelbt sich ueber der direkten Linie zum Ziel nach oben, wie ein
+  // Wurf - nicht senkrecht hoch an den Fensterrand und wieder herunter (sah
+  // kaputt aus, Tim 2026-11-24). Der Scheitel liegt ARC_BULGE der Strecke neben
+  // der Linie; die Kurve erreicht die Haelfte des Kontrollpunkt-Abstands.
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const length = Math.hypot(dx, dy) || 1
+  let normal = { x: -dy / length, y: dx / length }
+  if (normal.y > 0) normal = { x: -normal.x, y: -normal.y }
+  const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }
+  let offset = Math.max(ARC_LIFT, length * ARC_BULGE * 2)
+  // Scheitel im Fenster halten: y des Scheitels = mid.y + normal.y * offset / 2.
+  if (normal.y < 0) offset = Math.min(offset, ((mid.y - ARC_TOP) * 2) / -normal.y)
+  const control = { x: mid.x + normal.x * offset, y: mid.y + normal.y * offset }
   const steps = 12
   const path: Keyframe[] = []
   for (let i = 0; i <= steps; i++) {
@@ -259,7 +287,7 @@ export function flyToTrash({ from, target, count }: TrashFlight): boolean {
       easing: EASE,
       fill: 'forwards'
     })
-    el.animate(path, { duration: FLY_MS, delay: LIFT_MS, easing: EASE, fill: 'forwards' })
+    el.animate(path, { duration: FLY_MS, delay: LIFT_MS, easing: FLY_EASE, fill: 'forwards' })
     vanish(el, to, landed.rotate, landed.scale, arrive)
   })
   window.setTimeout(() => gulp(target, 'danger'), arrive)

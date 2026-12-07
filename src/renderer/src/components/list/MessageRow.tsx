@@ -189,6 +189,7 @@ export const MessageRow = memo(function MessageRow(props: RowProps) {
           onClick={(event) => {
             // Nur loeschen - die Zeile soll davon weder ausgewaehlt noch geoeffnet werden.
             event.stopPropagation()
+            holdTrashSlide(event.currentTarget)
             props.onTrash?.(head)
           }}
           onDoubleClick={(event) => event.stopPropagation()}
@@ -200,6 +201,26 @@ export const MessageRow = memo(function MessageRow(props: RowProps) {
     </div>
   )
 })
+
+/**
+ * Nach dem Loeschen rueckt die naechste Zeile unter den Zeiger. Stuende der
+ * noch am rechten Rand, fuehre sofort ihr Papierkorb heraus - das flackert.
+ * Die Liste haelt das Herausfahren an, bis der Zeiger den Rand verlassen hat.
+ */
+function holdTrashSlide(button: HTMLElement): void {
+  const list = button.closest<HTMLElement>('.lv-ls')
+  if (!list) return
+  const edge = button.getBoundingClientRect().left
+  list.dataset.delHold = ''
+  const release = (event: PointerEvent): void => {
+    if (event.type === 'pointermove' && event.clientX >= edge) return
+    delete list.dataset.delHold
+    window.removeEventListener('pointermove', release)
+    list.removeEventListener('pointerleave', release)
+  }
+  window.addEventListener('pointermove', release)
+  list.addEventListener('pointerleave', release)
+}
 
 /** Hebt jedes Vorkommen der Suchwörter hervor, ohne Rücksicht auf Groß und klein. */
 function mark(text: string, needles: string[]): ReactNode {

@@ -123,7 +123,7 @@ async function reset() {
       await bar.getByRole('button', { name: /^Schließen/ }).first().click({ timeout: 2000 }).catch(() => {})
       await sleep(300)
     }
-    for (let i = 0; i < 3 && (await page.locator('.overlay, .menu-backdrop, [role="menu"]').count()); i++) {
+    for (let i = 0; i < 3 && (await page.locator('.overlay, .menu-backdrop, [role="menu"], .av').count()); i++) {
       await page.keyboard.press('Escape')
       const done = page.locator('.dialog-foot .btn-primary', { hasText: 'Fertig' })
       // Direkt geklickt: das unsichtbare Fenster zeichnet nicht immer, dann wartet Playwright vergeblich auf Stillstand.
@@ -1827,6 +1827,117 @@ async function main() {
     }
   })
 
+  await check('Anhang: PDF und Bild zeigt die App selbst, Esc schließt; vorgeladen öffnet ein Anhang auch bei langsamem Server sofort', async () => {
+    const pdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'
+    )
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+    const client = await imap(TIM)
+    try {
+      await client.append('INBOX', await raw(mail('kasse@theater.example', TIM, 'Vorschau-Test', {
+        text: 'Ticket und Saalplan anbei.',
+        attachments: [
+          { filename: 'Ticket_Vorschau.pdf', content: pdf, contentType: 'application/pdf' },
+          { filename: 'saalplan.png', content: png, contentType: 'image/png' },
+          { filename: 'gross.bin', content: Buffer.alloc(400 * 1024, 7), contentType: 'application/octet-stream' }
+        ]
+      })), ['\\Seen'])
+    } finally {
+      await client.logout().catch(() => {})
+    }
+    await page.evaluate(() => window.api.sync.refresh())
+    await until(async () => (await rowBySubject('Vorschau-Test').count()) === 1, 'Mail fehlt in der Liste', 30000)
+    await app.evaluate(({ shell }) => {
+      globalThis.__openPath ??= shell.openPath
+      globalThis.__opened = []
+      shell.openPath = async (file) => {
+        globalThis.__opened.push({ file, at: Date.now() })
+        return ''
+      }
+    })
+    imapProxy.latency = 150
+    try {
+      await rowBySubject('Vorschau-Test').click()
+      const region = page.getByRole('region', { name: 'Anhänge' })
+      await region.waitFor()
+      const tile = (name) => region.locator('.rv-tile-open', { hasText: name })
+
+      await tile('Ticket_Vorschau.pdf').click()
+      const dialog = page.getByRole('dialog', { name: 'Vorschau: Ticket_Vorschau.pdf' })
+      await dialog.waitFor()
+      await until(async () => (await dialog.locator('iframe').count()) === 1, 'das PDF erscheint nicht in der Vorschau', 30000)
+      expect((await dialog.locator('iframe').getAttribute('src')).startsWith('blob:'), 'PDF kommt nicht als blob')
+      expect((await dialog.getByRole('button', { name: 'Mit Standard-App öffnen' }).count()) === 1, '"Mit Standard-App öffnen" fehlt')
+      expect((await app.evaluate(() => globalThis.__opened.length)) === 0, 'das PDF ging trotz Vorschau an Windows')
+      await shot('anhang-vorschau-pdf')
+      await page.keyboard.press('Escape')
+      await until(async () => (await dialog.count()) === 0, 'Esc schließt die Vorschau nicht')
+      expect(await tile('Ticket_Vorschau.pdf').evaluate((el) => document.activeElement === el), 'der Fokus kehrt nicht zur Kachel zurück')
+
+      await tile('saalplan.png').click()
+      const image = page.getByRole('dialog', { name: 'Vorschau: saalplan.png' })
+      await until(async () => (await image.getByRole('img', { name: 'saalplan.png' }).count()) === 1, 'das Bild erscheint nicht in der Vorschau')
+      await image.getByRole('button', { name: 'Schließen' }).click()
+      await until(async () => (await image.count()) === 0, 'X schließt die Vorschau nicht')
+
+      // Alles andere geht an Windows, und zwar ohne neuen Abruf: die Mail ist schon vorgeladen.
+      await sleep(1500)
+      // Gemessen ab dem Klick im Fenster, nicht ab Playwrights Aufruf: der wartet vorher auf Stillstand.
+      await page.evaluate(() => document.addEventListener('click', () => (window.__clickedAt = Date.now()), { capture: true, once: true }))
+      await tile('gross.bin').click()
+      await until(async () => (await app.evaluate(() => globalThis.__opened.length)) === 1, 'gross.bin geht nicht an Windows')
+      const took = (await app.evaluate(() => globalThis.__opened[0].at)) - (await page.evaluate(() => window.__clickedAt))
+      console.log(`         gross.bin (400 KB, 150 ms Latenz) nach ${took} ms an Windows übergeben`)
+      expect(took < 600, `Öffnen dauert ${took} ms, vorgeladen sollte es sofort gehen`)
+      fs.rmSync(await app.evaluate(() => globalThis.__opened[0].file), { force: true })
+    } finally {
+      imapProxy.latency = 0
+      await app.evaluate(({ shell }) => {
+        if (globalThis.__openPath) shell.openPath = globalThis.__openPath
+      })
+    }
+  })
+
+  await check('Anhang: Klick auf die Kachel öffnet die Datei', async () => {
+    if (!(await rowBySubject('Rundmail mit Anlagen').count())) {
+      const tim = await imap(TIM)
+      const files = Array.from({ length: 9 }, (_, i) => ({ filename: `anlage-${i + 1}.txt`, content: `Inhalt ${i + 1}`, contentType: 'text/plain' }))
+      await tim.append('INBOX', await raw(mail(ANNA, TIM, 'Rundmail mit Anlagen', { cc: 'jonas@test.local, lea@test.local', attachments: files })), [])
+      await tim.logout()
+      await page.evaluate(() => window.api.sync.refresh())
+      await until(async () => (await rowBySubject('Rundmail mit Anlagen').count()) === 1, 'Rundmail kommt nicht an', 30000)
+    }
+    await rowBySubject('Rundmail mit Anlagen').click()
+    const region = page.getByRole('region', { name: 'Anhänge' })
+    await region.waitFor()
+    if (process.env.DIAG_OPEN) {
+      const result = await page.evaluate(() => window.api.messages.list({ kind: 'unified', id: 'inbox' }).then((list) => {
+        const m = list.find((x) => x.subject === 'Rundmail mit Anlagen')
+        return window.api.attachments.open(m.accountId, m.folder, m.uid, '0', 'anlage-1.txt')
+      }))
+      console.log('DIAG open result', JSON.stringify(result))
+    }
+    await app.evaluate(({ shell }) => {
+      globalThis.__openPath ??= shell.openPath
+      globalThis.__opened = []
+      shell.openPath = async (file) => {
+        globalThis.__opened.push(file)
+        return ''
+      }
+    })
+    try {
+      await region.locator('.rv-tile-open', { hasText: 'anlage-2.txt' }).click()
+      await until(async () => (await app.evaluate(() => globalThis.__opened.length)) === 1, 'die Datei wurde nicht geöffnet')
+      const file = await app.evaluate(() => globalThis.__opened[0])
+      expect(fs.readFileSync(file, 'utf8') === 'Inhalt 2', 'geöffnet wurde nicht der Inhalt des Anhangs')
+      fs.rmSync(file, { force: true })
+    } finally {
+      await app.evaluate(({ shell }) => {
+        if (globalThis.__openPath) shell.openPath = globalThis.__openPath
+      })
+    }
+  })
+
   await check('Leseansicht: Kopf sofort aus der Liste, graue Zeilen erst nach 150 ms und dann mindestens 300 ms', async () => {
     await search('betreff:"fuellmail 121"')
     await rowBySubject('Fuellmail 121').waitFor()
@@ -2377,6 +2488,116 @@ async function main() {
       await group().click()
     }
   })
+
+  // Nur auf ausdruecklichen Aufruf: Bilder des Papierkorb-Flugs in Zeitlupe zur Durchsicht.
+  if (only.some((o) => 'flugbilder'.includes(o.toLowerCase())))
+    await check('Flugbilder: Papierkorb in Zeitlupe', async () => {
+      const client = await imap(TIM)
+      try {
+        await client.append('INBOX', await raw(mail('werbung@shop.example', TIM, 'Flugbild-Test', { text: 'Weg damit.' })))
+      } finally {
+        await client.logout().catch(() => {})
+      }
+      await page.evaluate(() => window.api.sync.refresh())
+      const row = rowBySubject('Flugbild-Test')
+      await until(async () => (await row.count()) === 1, 'neue Mail fehlt in der Liste')
+      const box = await row.boundingBox()
+      await page.mouse.move(box.x + box.width - 20, box.y + box.height / 2)
+      await sleep(400)
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Animation.enable')
+      await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.1 })
+      await row.getByRole('button', { name: 'In den Papierkorb' }).click()
+      for (let i = 0; i < 8; i++) {
+        await sleep(800)
+        await freshShot(`flug-${i}`)
+      }
+      await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 })
+    })
+
+  // Nur auf ausdruecklichen Aufruf: misst die Bilder waehrend des Papierkorb-Flugs bei einer langen Liste
+  // (Tims Sammeleingang hat rund 1900 Mails). Das Fenster wird dafuer ausserhalb des Bildschirms gezeigt.
+  if (only.some((o) => 'flugmessung'.includes(o.toLowerCase())))
+    await check('Flugmessung: Bilder beim Löschen in langer Liste', async () => {
+      const total = Number(process.env.FLUG_MAILS || 1900)
+      const have = (await subjects(TIM)).filter((m) => m.subject.startsWith('Masse ')).length
+      if (have < total) {
+        const client = await imap(TIM)
+        try {
+          const html = `<div style="font-family:Arial;max-width:640px">${'<p>Angebot der Woche mit <b>vielen</b> Zeilen und <a href="https://x.example">Links</a>.</p><table><tr><td style="padding:8px">A</td><td>B</td></tr></table>'.repeat(40)}</div>`
+          for (let i = have; i < total; i++) {
+            await client.append('INBOX', await raw(mail(`shop${i % 37}@shop.example`, TIM, `Masse ${String(i).padStart(4, '0')}`, { html })), ['\\Seen'])
+          }
+        } finally {
+          await client.logout().catch(() => {})
+        }
+      }
+      await page.evaluate(() => window.api.sync.refresh())
+      await until(async () => (await page.locator('[data-row]').count()) >= Math.min(total, 390), `Liste hat nur ${await page.locator('[data-row]').count()} Zeilen`, 120000)
+      await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        win.setBounds({ x: -2600, y: 0, width: 1920, height: 1080 })
+        win.showInactive()
+      })
+      await sleep(1500)
+      const runs = Number(process.env.FLUG_RUNS || 3)
+      for (let run = 0; run < runs; run++) {
+        const row = page.locator('[data-row]').filter({ hasText: 'Masse ' }).first()
+        await row.click()
+        await page.waitForSelector('.rv-sheet iframe')
+        await sleep(1200)
+        await page.evaluate(() => {
+          const m = { frames: [], loaf: [], start: performance.now() }
+          window.__m = m
+          const tick = (t) => {
+            m.frames.push(t)
+            if (t - m.start < 1400) requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+          m.obs = new PerformanceObserver((list) => {
+            for (const e of list.getEntries())
+              m.loaf.push({
+                at: Math.round(e.startTime - m.start),
+                dur: Math.round(e.duration),
+                block: Math.round(e.blockingDuration),
+                render: Math.round(e.renderStart ? e.startTime + e.duration - e.renderStart : 0),
+                style: Math.round(e.styleAndLayoutStart ? e.startTime + e.duration - e.styleAndLayoutStart : 0),
+                scripts: e.scripts.map((s) => `${s.invoker || s.name} ${Math.round(s.duration)}ms ${(s.sourceFunctionName || '')}@${(s.sourceURL || '').split('/').pop()}`)
+              })
+          })
+          m.obs.observe({ type: 'long-animation-frame' })
+        })
+        // FLUG_TRACE=<datei>: der erste Lauf schreibt eine Chrome-Spur (chrome://tracing, DevTools-Leistung).
+        const trace = run === 0 && process.env.FLUG_TRACE ? await page.context().newCDPSession(page) : null
+        const events = []
+        if (trace) {
+          trace.on('Tracing.dataCollected', ({ value }) => events.push(...value))
+          await trace.send('Tracing.start', {
+            categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,v8.execute,blink,cc,viz,gpu',
+            transferMode: 'ReportEvents'
+          })
+        }
+        await page.keyboard.press('Delete')
+        await sleep(1700)
+        if (trace) {
+          const done = new Promise((resolve) => trace.once('Tracing.tracingComplete', resolve))
+          await trace.send('Tracing.end')
+          await done
+          fs.writeFileSync(process.env.FLUG_TRACE, JSON.stringify({ traceEvents: events }))
+        }
+        const result = await page.evaluate(() => {
+          const m = window.__m
+          m.obs.disconnect()
+          const gaps = m.frames.slice(1).map((t, i) => Math.round(t - m.frames[i]))
+          return { gaps, loaf: m.loaf }
+        })
+        const long = result.gaps.filter((g) => g > 20)
+        console.log(`  Lauf ${run + 1}: ${result.gaps.length} Bilder in 1,4 s, über 20 ms: ${long.length}, längstes ${Math.max(...result.gaps)} ms`)
+        console.log(`    Abstände: ${result.gaps.join(' ')}`)
+        for (const l of result.loaf) console.log(`    LoAF +${l.at}ms ${l.dur}ms (Stil/Layout ${l.style}, Render ${l.render}) ${l.scripts.join(' | ')}`)
+      }
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide())
+    })
 
   await check('Ziehen: eine Sammelansicht nimmt keine Mails an', async () => {
     await reset()

@@ -1,10 +1,13 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Attachment, MessageBody, MessageSummary } from '@shared/types'
 import { fileSize } from '../../lib/format'
 import { IconDownload, IconPaperclip } from '../icons'
+import { canPreview, openPreview } from './AttachmentPreview'
 
 /** So viele Reihen Kacheln stehen da, bevor "+ n weitere" den Rest einklappt. */
 const SHOWN_ROWS = 2
+/** So lange muss eine Mail angezeigt sein, bevor ihre Anhaenge vorgeladen werden. */
+const PREFETCH_DELAY_MS = 400
 
 /**
  * Anhaenge stehen ueber dem Text, nicht darunter: sie sind oft der eigentliche
@@ -26,6 +29,15 @@ export function Attachments({
   const gridRef = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(3)
   const [expanded, setExpanded] = useState(false)
+
+  // Wer eine Mail mit Anhang ansieht, oeffnet ihn oft gleich: kurz nach dem
+  // Anzeigen holt der Hintergrund ihn schon, ein Klick hat ihn dann sofort.
+  // Erst nach einer kleinen Pause, damit schnelles Durchblaettern die Leseverbindung nicht verstopft.
+  const { accountId, folder, uid } = message
+  useEffect(() => {
+    const timer = window.setTimeout(() => void window.api.attachments.prefetch(accountId, folder, uid), PREFETCH_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [accountId, folder, uid])
 
   // Wie viele Spalten das Raster gerade hat, liest es selbst am besten ab: so
   // gilt auch die schmale Kachelbreite aus der Container-Abfrage.
@@ -93,20 +105,28 @@ function AttachmentTile({
   const { accountId, folder, uid } = message
   const { partId, filename } = attachment
   const kind = fileKind(filename, attachment.contentType)
+  const [opening, setOpening] = useState(false)
+  const tileRef = useRef<HTMLDivElement>(null)
+  const open = async (): Promise<void> => {
+    // PDF und Bilder zeigt die App selbst; alles andere oeffnet das Programm, das Windows dafuer vorsieht.
+    if (canPreview(attachment) && tileRef.current) return openPreview(message, attachment, tileRef.current)
+    if (opening) return
+    setOpening(true)
+    try {
+      await window.api.attachments.open(accountId, folder, uid, partId, filename)
+    } finally {
+      setOpening(false)
+    }
+  }
   return (
-    <div className="rv-tile">
-      <button
-        type="button"
-        className="rv-tile-open"
-        title={`${filename} öffnen`}
-        onClick={() => void window.api.attachments.open(accountId, folder, uid, partId, filename)}
-      >
+    <div className="rv-tile" ref={tileRef} aria-busy={opening || undefined}>
+      <button type="button" className="rv-tile-open" title={`${filename} öffnen`} onClick={() => void open()}>
         <span className={`rv-thumb rv-thumb--${kind.tone}`}>
           {preview ? <img src={preview} alt="" draggable={false} /> : kind.label}
         </span>
         <span className="rv-ttext">
           <span className="rv-tname">{filename}</span>
-          <span className="rv-tsize">{fileSize(attachment.size)}</span>
+          <span className="rv-tsize">{opening ? 'Wird geöffnet …' : fileSize(attachment.size)}</span>
         </span>
       </button>
       <button
