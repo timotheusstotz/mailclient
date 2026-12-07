@@ -1,3 +1,4 @@
+import { AttachmentPreview } from './components/reader/AttachmentPreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   Account,
@@ -1497,6 +1498,7 @@ export default function App() {
         )}
       </div>
 
+      <AttachmentPreview />
       {wins.windows.length > 0 && (
         // Klick daneben legt das Fenster in die Leiste; die Leiste selbst liegt nicht darunter.
         <div

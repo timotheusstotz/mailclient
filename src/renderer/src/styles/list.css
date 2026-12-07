@@ -700,7 +700,12 @@
   overscroll-behavior: contain;
   position: relative;
 }
+/* Zeilen ausserhalb des Bildes nehmen nicht am Layout teil. Die Liste zeigt bis zu 500 Zeilen ohne
+   Virtualisierung; klappte eine Zeile beim Loeschen zu, layoutete sonst jedes Bild alle 500 neu
+   (8-19 ms pro Bild, gemessen mit `node tests/e2e.mjs flugmessung`) und der Flug ruckelte. */
 .lv-r {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 10px;
@@ -1394,10 +1399,10 @@
   outline-offset: -3px;
 }
 @media (hover: hover) {
-  .lv-r[data-del]:has(.lv-r-delzone:hover, .lv-r-del:hover) > :not(.lv-r-del, .lv-r-delzone) {
+  .lv-ls:not([data-del-hold]) .lv-r[data-del]:has(.lv-r-delzone:hover, .lv-r-del:hover) > :not(.lv-r-del, .lv-r-delzone) {
     transform: translateX(-72px);
   }
-  .lv-r[data-del]:has(.lv-r-delzone:hover, .lv-r-del:hover) .lv-r-del {
+  .lv-ls:not([data-del-hold]) .lv-r[data-del]:has(.lv-r-delzone:hover, .lv-r-del:hover) .lv-r-del {
     transform: none;
   }
   .lv-r-del:hover {

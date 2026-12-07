@@ -470,11 +470,22 @@ function registerIpc(service: MailService): void {
 
   handle('attachment:open', async (accountId: AccountId, folder: string, uid: number, partId: string, filename: string) => {
     const attachment = await service.getAttachment(accountId, folder, uid, partId)
-    if (!attachment) return { opened: false }
+    if (!attachment) return { opened: false, error: 'Anhang konnte nicht geladen werden.' }
     const target = join(app.getPath('temp'), `mailclient-${Date.now()}-${sanitizeFilename(filename)}`)
     await fsp.writeFile(target, attachment.data)
     const error = await shell.openPath(target)
+    if (error) console.error(`Anhang ${target} liess sich nicht oeffnen: ${error}`)
     return { opened: !error, error: error || undefined }
+  })
+
+  handle('attachment:prefetch', (accountId: AccountId, folder: string, uid: number) =>
+    service.prefetchAttachments(accountId, folder, uid)
+  )
+
+  // Fuer die Vorschau in der App (PDF, Bilder): die Bytes selbst, ohne Umweg ueber eine Datei.
+  handle('attachment:read', async (accountId: AccountId, folder: string, uid: number, partId: string) => {
+    const attachment = await service.getAttachment(accountId, folder, uid, partId)
+    return attachment ? { data: new Uint8Array(attachment.data), contentType: attachment.contentType } : null
   })
 
   // Dateien fuer den Verfassen-Dialog auswaehlen.

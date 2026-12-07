@@ -129,6 +129,17 @@ const api = {
       filename: string
     ): Promise<{ opened: boolean; error?: string }> =>
       ipcRenderer.invoke('attachment:open', accountId, folder, uid, partId, filename),
+    /** Laedt die Anhaenge einer Mail im Hintergrund vor. */
+    prefetch: (accountId: AccountId, folder: string, uid: number): Promise<void> =>
+      ipcRenderer.invoke('attachment:prefetch', accountId, folder, uid),
+    /** Die Bytes eines Anhangs fuer die Vorschau; null, wenn er sich nicht laden laesst. */
+    read: (
+      accountId: AccountId,
+      folder: string,
+      uid: number,
+      partId: string
+    ): Promise<{ data: Uint8Array; contentType: string } | null> =>
+      ipcRenderer.invoke('attachment:read', accountId, folder, uid, partId),
     /** Fragt nach einem Ordner und legt alle Anhaenge der Mail dort ab. */
     saveAll: (
       accountId: AccountId,

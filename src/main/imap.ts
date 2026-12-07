@@ -52,6 +52,9 @@ export interface ConnectionEvents {
  * Ohne sie stand eine angeklickte Mail hinter dem ganzen Abgleich an und kam
  * bei einem langsamen Server erst nach vielen Sekunden.
  */
+/** So viel Anhang haelt eine Verbindung hoechstens im Speicher. */
+const ATTACHMENT_CACHE_BYTES = 64 * 1024 * 1024
+
 /** Ein Anhang samt Inhalt; `partId` ist sein Platz in der Liste, wie in MessageBody. */
 export interface AttachmentData {
   partId: string
@@ -73,6 +76,12 @@ export class AccountConnection {
   private reader: ImapFlow | null = null
   private readerConnecting: Promise<ImapFlow> | null = null
   private readQueue: Promise<unknown> = Promise.resolve()
+  /**
+   * Anhaenge zuletzt gelesener Mails (`ordner|uid`), nur im Speicher, damit ein
+   * Klick auf die Kachel nicht jedes Mal die ganze Mail neu vom Server holt.
+   */
+  private attachments = new Map<string, { list: AttachmentData[]; bytes: number }>()
+  private attachmentsLoading = new Map<string, Promise<AttachmentData[] | null>>()
   /**
    * Ordner, die schon einmal abgeglichen wurden. Der erste Lauf faengt das
    * ganze Postfach ein - dafuer will niemand vierhundert Hinweise sehen.
@@ -534,6 +543,8 @@ export class AccountConnection {
 
     const body = buildBody(messageKey(accountId, folderPath, uid), parsed)
     await this.store.putBody(accountId, folderPath, uid, body)
+    // Wer eine Mail gerade liest, oeffnet als naechstes oft ihren Anhang: der liegt dann schon bereit.
+    if (via === 'read' && body.attachments.length) this.keepAttachments(folderPath, uid, parsed)
 
     // Die Textvorschau in der Liste entsteht erst hier, weil ein IMAP-Umschlag
     // keinen Nachrichtentext enthaelt.
@@ -545,23 +556,57 @@ export class AccountConnection {
     return body
   }
 
-  /** Holt genau einen Anhang als Buffer - erst beim Klick auf "Speichern". */
+  /** Ein Anhang samt Inhalt, zum Oeffnen, Speichern und fuer die Vorschau. */
   async getAttachment(folderPath: string, uid: number, partId: string): Promise<AttachmentData | null> {
     const all = await this.getAttachments(folderPath, uid)
     return all?.find((att) => att.partId === partId) ?? null
   }
 
-  /** Alle Anhaenge einer Mail aus einem einzigen Abruf, fuer "Alle speichern". */
+  /**
+   * Alle Anhaenge einer Mail. Liegen sie im Speicher (die Mail wurde eben
+   * gelesen oder vorgeladen), kommen sie sofort; sonst laedt ein einziger
+   * Abruf die ganze Mail. Ein zweiter Aufruf waehrend des Abrufs wartet auf
+   * denselben.
+   */
   async getAttachments(folderPath: string, uid: number): Promise<AttachmentData[] | null> {
-    const parsed = await this.getParsed(folderPath, uid)
-    return (
-      parsed?.attachments.map((att, index) => ({
-        partId: String(index),
-        filename: att.filename || `anhang-${index + 1}`,
-        contentType: att.contentType || 'application/octet-stream',
-        data: att.content as Buffer
-      })) ?? null
-    )
+    const key = `${folderPath}|${uid}`
+    const cached = this.attachments.get(key)
+    if (cached) {
+      // Zuletzt benutzt: ans Ende, damit es als letztes herausfaellt.
+      this.attachments.delete(key)
+      this.attachments.set(key, cached)
+      return cached.list
+    }
+    const running = this.attachmentsLoading.get(key)
+    if (running) return running
+    const load = this.getParsed(folderPath, uid)
+      .then((parsed) => (parsed ? this.keepAttachments(folderPath, uid, parsed) : null))
+      .finally(() => this.attachmentsLoading.delete(key))
+    this.attachmentsLoading.set(key, load)
+    return load
+  }
+
+  /** Haelt die Anhaenge einer geparsten Mail im Speicher, die aeltesten fallen ab ATTACHMENT_CACHE_BYTES heraus. */
+  private keepAttachments(folderPath: string, uid: number, parsed: ParsedMail): AttachmentData[] {
+    const list = parsed.attachments.map((att, index) => ({
+      partId: String(index),
+      filename: att.filename || `anhang-${index + 1}`,
+      contentType: att.contentType || 'application/octet-stream',
+      data: att.content as Buffer
+    }))
+    const bytes = list.reduce((sum, att) => sum + att.data.length, 0)
+    if (!list.length || bytes > ATTACHMENT_CACHE_BYTES) return list
+    const key = `${folderPath}|${uid}`
+    this.attachments.delete(key)
+    this.attachments.set(key, { list, bytes })
+    let total = 0
+    for (const entry of this.attachments.values()) total += entry.bytes
+    for (const [oldKey, entry] of this.attachments) {
+      if (total <= ATTACHMENT_CACHE_BYTES) break
+      this.attachments.delete(oldKey)
+      total -= entry.bytes
+    }
+    return list
   }
 
   /** Die ganze Nachricht frisch vom Server, ungecacht - fuer Anhaenge und Entwuerfe. */

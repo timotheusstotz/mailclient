@@ -203,6 +203,18 @@ export const IconClock = ({ size, className }: IconProps) =>
 export const IconClose = ({ size, className }: IconProps) =>
   svg(<path d="M3.6 3.6 12.4 12.4M12.4 3.6 3.6 12.4" />, size, className, 'close')
 
+/** Pfeil aus dem Kasten: in einem anderen Programm oeffnen. */
+export const IconExternal = ({ size, className }: IconProps) =>
+  svg(
+    <>
+      <path d="M9.4 2.6h4v4M13.4 2.6 7.4 8.6" />
+      <path d="M12 9.4v3.4a.8.8 0 0 1-.8.8H3.2a.8.8 0 0 1-.8-.8V4.8a.8.8 0 0 1 .8-.8h3.4" />
+    </>,
+    size,
+    className,
+    'external'
+  )
+
 export const IconLayers = ({ size, className }: IconProps) =>
   svg(
     <>

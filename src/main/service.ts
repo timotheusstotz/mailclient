@@ -749,6 +749,11 @@ export class MailService {
     return connection.getAttachment(folder, uid, partId)
   }
 
+  /** Laedt die Anhaenge einer angezeigten Mail im Hintergrund, damit ein Klick sie sofort hat. */
+  prefetchAttachments(accountId: AccountId, folder: string, uid: number): void {
+    void this.connections.get(accountId)?.getAttachments(folder, uid).catch(() => {})
+  }
+
   async getAttachments(accountId: AccountId, folder: string, uid: number): Promise<AttachmentData[] | null> {
     const connection = this.connections.get(accountId)
     if (!connection) return null
