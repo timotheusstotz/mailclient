@@ -19,6 +19,7 @@ Built with Electron, React and TypeScript. The interface is in German.
   fails to send for lack of a network waits in an outbox and goes out by itself later.
 - **External images are blocked** until you ask for them, so tracking pixels in newsletters don't fire
   every time you open one.
+- **Text formatting**: fonts, sizes, colours, lists and links. Modern and code fonts ship with the app.
 - **Writing** with reply, reply all, forward, attachments (drag and drop or paste), a signature per
   account and quoting in the usual format.
 - **Conversations.** Mails that answer each other are one row in the list; the reader shows the whole
@@ -172,3 +173,6 @@ that could use that access.
 ## License
 
 MIT
+
+The bundled fonts in `src/renderer/src/assets/fonts` are under the SIL Open Font License, their licence
+texts are next to them.

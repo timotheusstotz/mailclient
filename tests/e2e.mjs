@@ -6,6 +6,12 @@
       greenmail/standalone:2.1.3
     npm run build && node tests/e2e.mjs
 
+  Mit Woertern dahinter laufen nur die Tests, deren Name eines davon enthaelt.
+  Mehrere Laeufe nebeneinander brauchen je einen eigenen Server: E2E_PORT_SHIFT=100
+  verschiebt alle Ports, der zweite Container bekommt also -p 3565:3465
+  -p 4093:3993 -p 8180:8080. "Bestand: neue Post" braucht "Thread: fehlender
+  Anfang" im selben Lauf, der holt die Unterhaltung erst vollstaendig ab.
+
   Der Test startet die App mit einem eigenen, leeren Datenverzeichnis und einem
   unsichtbaren Fenster - die echten Konten bleiben unberuehrt. Er legt zwei
   Postfaecher an (tim@ und anna@test.local), bespielt sie und bedient dann die
@@ -13,6 +19,7 @@
 */
 import { _electron as electron } from 'playwright-core'
 import { ImapFlow } from 'imapflow'
+import { simpleParser } from 'mailparser'
 import nodemailer from 'nodemailer'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -35,7 +42,11 @@ const HOST = '127.0.0.1'
   verhaelt sich der lokale Server wie einer im Internet, bei dem ein Abruf
   Sekunden dauert.
 */
-const IMAP_PROXY_PORT = 3994
+const PORT_SHIFT = Number(process.env.E2E_PORT_SHIFT ?? 0)
+const IMAP_PORT = 3993 + PORT_SHIFT
+const IMAP_PROXY_PORT = 3994 + PORT_SHIFT
+const SMTP_PORT = 3465 + PORT_SHIFT
+const API_PORT = 8080 + PORT_SHIFT
 const imapProxy = { latency: 0, down: false }
 const proxySockets = new Set()
 const proxyServer = net.createServer((inbound) => {
@@ -44,7 +55,7 @@ const proxyServer = net.createServer((inbound) => {
     inbound.destroy()
     return
   }
-  const outbound = net.connect(3993, HOST)
+  const outbound = net.connect(IMAP_PORT, HOST)
   for (const socket of [inbound, outbound]) {
     proxySockets.add(socket)
     socket.on('close', () => proxySockets.delete(socket))
@@ -192,7 +203,7 @@ async function until(fn, message, timeout = 15000) {
 async function imap(user) {
   const client = new ImapFlow({
     host: HOST,
-    port: 3993,
+    port: IMAP_PORT,
     secure: true,
     auth: { user, pass: 'geheim' },
     logger: false,
@@ -318,20 +329,20 @@ async function listShots() {
   const added = []
   const addAccount = async (label, email, color, port) => {
     await page.evaluate(
-      ([label, email, color, host, port]) =>
+      ([label, email, color, host, port, smtpPort]) =>
         window.api.accounts.save({
           label,
           displayName: label,
           email,
           color,
           imap: { host, port, secure: true },
-          smtp: { host, port: 3465, secure: true },
+          smtp: { host, port: smtpPort, secure: true },
           username: email,
           signature: '',
           enabled: true,
           password: 'geheim'
         }),
-      [label, email, color, HOST, port]
+      [label, email, color, HOST, port, SMTP_PORT]
     )
     const id = await until(
       () => page.evaluate((email) => window.api.accounts.list().then((list) => list.find((a) => a.email === email)?.id), email),
@@ -694,7 +705,7 @@ async function windowShots() {
 // ---------------------------------------------------------------- Bestand
 
 async function seed() {
-  await fetch('http://localhost:8080/api/mail/purge', { method: 'POST' })
+  await fetch(`http://localhost:${API_PORT}/api/mail/purge`, { method: 'POST' })
   const tim = await imap(TIM)
   const anna = await imap(ANNA)
   await anna.logout()
@@ -865,6 +876,34 @@ async function fillComposer({ to, subject, body }) {
   await page.keyboard.type(body)
 }
 
+/**
+ * Ein echter Mausklick ohne Playwrights Warten auf Stillstand: das unsichtbare
+ * Fenster zeichnet nur einmal je Sekunde, das kostete zwei Sekunden je Klick.
+ */
+async function tap(locator) {
+  await locator.waitFor()
+  // Ein langes Menue scrollt; was unter dem Rand liegt, traefe der Klick sonst nicht.
+  await locator.evaluate((element) => element.scrollIntoView({ block: 'nearest', behavior: 'instant' }))
+  const box = await locator.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+}
+
+/** Die Formatleiste und ihre Menues, dunkel und hell. */
+async function shotFormat(name) {
+  const before = await page.evaluate(() => window.api.settings.get())
+  for (const theme of ['dark', 'light']) {
+    await setTheme(theme)
+    for (const menu of ['Schriftart', 'Schriftgröße', 'Textfarbe']) {
+      const button = composeOpen().getByRole('button', { name: new RegExp(`^${menu}`) })
+      await tap(button)
+      await sleep(300)
+      await freshShot(`${name}-${theme}-${menu.toLowerCase().replace('öß', 'oess')}`)
+      await tap(button)
+    }
+  }
+  await page.evaluate((theme) => window.api.settings.update({ theme }), before.theme)
+}
+
 async function start(userData) {
   app = await electron.launch({
     executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
@@ -900,20 +939,20 @@ async function main() {
     window.api.settings.update({ initialFetchCount: 200, notifyOnNewMail: false, undoSendSec: 3, runInTray: false })
   )
   await page.evaluate(
-    ([email, host, imapPort]) =>
+    ([email, host, imapPort, smtpPort]) =>
       window.api.accounts.save({
         label: 'Test',
         displayName: 'Tim Test',
         email,
         color: '#2f5bd0',
         imap: { host, port: imapPort, secure: true },
-        smtp: { host, port: 3465, secure: true },
+        smtp: { host, port: smtpPort, secure: true },
         username: email,
         signature: 'Tim',
         enabled: true,
         password: 'geheim'
       }),
-    [TIM, HOST, IMAP_PROXY_PORT]
+    [TIM, HOST, IMAP_PROXY_PORT, SMTP_PORT]
   )
   await page.reload()
   await page.waitForSelector('.lv-r', { timeout: 60000 })
@@ -1295,6 +1334,165 @@ async function main() {
     await until(async () => (await subjects(ANNA)).some((m) => m.subject === 'Weiter-Test'), 'Mail kam nicht an')
     await until(async () => (await draftsOf()).length === 0, 'Entwurf blieb nach dem Senden liegen')
     await page.evaluate(() => window.api.settings.update({ undoSendSec: 3 }))
+  })
+
+  const format = (name) => composeOpen().getByRole('toolbar', { name: 'Text formatieren' }).getByRole('button', { name })
+  const pickFormat = async (button, item) => {
+    await tap(format(button))
+    await tap(composeOpen().getByRole('menuitem', { name: item, exact: true }))
+  }
+
+  await check('Formatieren: Schrift, Groesse, Farbe, fett, Liste und Link kommen beim Empfaenger an', async () => {
+    await openComposer()
+    await fillComposer({ to: ANNA, subject: 'Format-Test', body: 'Wichtig' })
+    await page.keyboard.press('Shift+Home')
+    await tap(format('Fett'))
+    await pickFormat(/^Schriftart/, 'Georgia')
+    await pickFormat(/^Schriftgröße/, 'Sehr groß')
+    await pickFormat(/^Textfarbe/, 'Rot')
+    expect((await format('Fett').getAttribute('aria-pressed')) === 'true', '"Fett" ist nicht gedrueckt')
+    for (const name of ['Schriftart: Georgia', 'Schriftgröße: Sehr groß', 'Textfarbe: Rot']) {
+      expect((await format(name).count()) === 1, `Leiste zeigt nicht "${name}"`)
+    }
+
+    // Ohne Auswahl gilt die Wahl fuer das, was als Naechstes getippt wird - auch ueber mehrere Menues.
+    await page.keyboard.press('End')
+    await pickFormat(/^Schriftart/, 'Standard')
+    await pickFormat(/^Schriftgröße/, 'Klein')
+    await pickFormat(/^Textfarbe/, 'Blau')
+    await tap(format('Fett'))
+    await page.keyboard.type(' danach')
+    await shotFormat('format-text')
+
+    await pickFormat(/^Textfarbe/, 'Standard')
+    await page.keyboard.press('Enter')
+    await tap(format('Aufzählung'))
+    await page.keyboard.type('Punkt eins')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Punkt zwei ')
+    await tap(format('Link'))
+    const field = composeOpen().getByRole('textbox', { name: 'Adresse des Links' })
+    await field.fill('kein link')
+    await field.press('Enter')
+    await composeOpen().getByText('Das ist keine Webadresse.').waitFor()
+    await field.fill('beispiel.de/seite')
+    await field.press('Enter')
+    await until(async () => (await composeOpen().getByRole('menu').count()) === 0, 'Linkfeld bleibt offen')
+    await pickFormat(/^Schriftgröße/, 'Normal')
+    await page.keyboard.type(' wieder normal')
+
+    await page.evaluate(() => window.api.settings.update({ undoSendSec: 0 }))
+    await sendButton().click()
+    await until(async () => (await subjects(ANNA)).some((m) => m.subject === 'Format-Test'), 'Mail kam nicht an')
+    await page.evaluate(() => window.api.settings.update({ undoSendSec: 3 }))
+    const { source } = (await folderMails(ANNA, 'INBOX')).find((m) => m.subject === 'Format-Test')
+    const { html } = await simpleParser(source)
+    // So liest der Empfaenger die Mail: neu aufgebaut, auf weissem Grund, ohne unsere Stile.
+    const seen = await page.evaluate((markup) => {
+      const frame = document.createElement('iframe')
+      document.body.append(frame)
+      const doc = frame.contentDocument
+      doc.body.style.fontSize = '14px'
+      doc.body.innerHTML = markup
+      const at = (text) => {
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+        while (walker.nextNode()) {
+          if (!walker.currentNode.data.replaceAll('\u00a0', ' ').includes(text)) continue
+          const style = frame.contentWindow.getComputedStyle(walker.currentNode.parentElement)
+          return { font: style.fontFamily, size: style.fontSize, color: style.color, weight: style.fontWeight }
+        }
+        return null
+      }
+      const out = {
+        first: at('Wichtig'),
+        second: at('danach'),
+        item: at('Punkt zwei'),
+        normal: at('wieder normal'),
+        plain: at('Tim'),
+        items: doc.querySelectorAll('ul > li').length,
+        link: doc.querySelector('li a')?.getAttribute('href'),
+        nested: doc.querySelectorAll('p > ul').length
+      }
+      frame.remove()
+      return out
+    }, html)
+    const told = `${JSON.stringify(seen)} aus ${html}`
+    expect(seen.first?.font.startsWith('Georgia') && seen.first.size === '24px' && seen.first.color === 'rgb(209, 59, 59)' && seen.first.weight === '700', `"Wichtig" sieht falsch aus: ${told}`)
+    expect(!seen.second?.font.includes('Georgia') && seen.second.size === '13px' && seen.second.color === 'rgb(47, 112, 216)' && seen.second.weight === '400', `"danach" sieht falsch aus: ${told}`)
+    expect(seen.items === 2 && seen.item?.color === 'rgb(0, 0, 0)', `Liste sieht falsch aus: ${told}`)
+    expect(seen.normal?.size === '14px' && seen.plain?.size === '14px', `"Normal" ist nicht so gross wie Text ohne Angabe: ${told}`)
+    expect(seen.link === 'https://beispiel.de/seite', `Link fehlt: ${told}`)
+    expect(!/<p[^>]*>\s*<ul/.test(html), `Liste steckt im Absatz: ${html}`)
+  })
+
+  await check('Formatieren: Strg+Z und "Formatierung entfernen", die Leiste folgt der Schreibmarke', async () => {
+    await openComposer()
+    await fillComposer({ to: ANNA, subject: 'Zurueck-Test', body: 'eins zwei' })
+    const size = () =>
+      page.evaluate(() => {
+        const editor = [...document.querySelectorAll('.compose-editor')].find((e) => e.offsetParent)
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+        walker.nextNode()
+        return getComputedStyle(walker.currentNode.parentElement).fontSize
+      })
+    const plain = await size()
+    await page.keyboard.press('Shift+Home')
+    await pickFormat(/^Schriftgröße/, 'Riesig')
+    expect((await size()) === '32px', `nicht riesig: ${await size()}`)
+    await page.keyboard.press('Control+z')
+    expect((await size()) === plain, 'Strg+Z nimmt die Groesse nicht zurueck')
+    await pickFormat(/^Schriftgröße/, 'Riesig')
+    await page.keyboard.press('Control+i')
+    await until(async () => (await format('Kursiv').getAttribute('aria-pressed')) === 'true', 'Strg+I kommt in der Leiste nicht an')
+    await pickFormat(/^Schriftgröße/, 'Normal')
+    expect((await size()) === plain, `"Normal" ist nicht so gross wie vorher: ${await size()}`)
+    await pickFormat(/^Schriftart/, 'Verdana')
+    await tap(format('Formatierung entfernen'))
+    expect((await format('Schriftart: Standard').count()) === 1, 'Schrift bleibt nach dem Entfernen')
+    expect((await format('Kursiv').getAttribute('aria-pressed')) === 'false', 'Kursiv bleibt nach dem Entfernen')
+    await composeOpen().getByRole('button', { name: 'Verwerfen' }).click()
+    await until(async () => (await composeOpen().count()) === 0, 'Fenster bleibt offen')
+  })
+
+  await check('Formatieren: die mitgelieferten Schriften laden im Editor und in der geoeffneten Mail', async () => {
+    const fonts = { 'Apple-Stil': 'Inter', Geist: 'Geist', 'Plus Jakarta Sans': 'Plus Jakarta Sans', Newsreader: 'Newsreader', 'JetBrains Mono': 'JetBrains Mono', 'Geist Mono': 'Geist Mono' }
+    await openComposer()
+    await fillComposer({ to: TIM, subject: 'Schriften-Test', body: '' })
+    for (const label of Object.keys(fonts)) {
+      await pickFormat(/^Schriftart/, label)
+      expect((await format(`Schriftart: ${label}`).count()) === 1, `Leiste zeigt nicht "${label}"`)
+      await page.keyboard.type(`${label}: Grüße, 0O 1lI {} => 42`)
+      await page.keyboard.press('Enter')
+    }
+    // Welche Datei Chromium wirklich zeichnet: ein Name im CSS allein beweist nichts.
+    const loaded = (inMail) =>
+      page.evaluate(async (inMail) => {
+        const doc = inMail ? document.querySelector('iframe[title="Nachrichteninhalt"]')?.contentDocument : document
+        if (!doc) return []
+        await doc.fonts.ready
+        return [...new Set([...doc.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/["']/g, '')))]
+      }, inMail)
+    const complete = async (inMail) => {
+      const have = await loaded(inMail)
+      return Object.values(fonts).every((family) => have.includes(family))
+    }
+    await until(() => complete(false), 'im Editor fehlt eine Schrift')
+    for (const theme of ['light', 'dark']) {
+      await setTheme(theme)
+      await tap(format(/^Schriftart/))
+      await sleep(300)
+      await freshShot(`format-schriften-${theme}`)
+      await tap(format(/^Schriftart/))
+    }
+    await page.evaluate(() => window.api.settings.update({ undoSendSec: 0 }))
+    await sendButton().click()
+    await until(async () => (await subjects(TIM)).some((m) => m.subject === 'Schriften-Test'), 'Mail kam nicht an')
+    await page.evaluate(() => window.api.settings.update({ undoSendSec: 3 }))
+    await page.evaluate(() => window.api.sync.refresh())
+    await until(async () => (await rowBySubject('Schriften-Test').count()) >= 1, 'Mail fehlt in der Liste')
+    await tap(rowBySubject('Schriften-Test').first())
+    await until(() => complete(true), 'in der geoeffneten Mail fehlt eine Schrift')
+    await freshShot('format-schriften-mail')
   })
 
   await check('Entwurf: derselbe Entwurf zweimal geoeffnet bleibt ein Fenster', async () => {
@@ -2664,7 +2862,7 @@ async function main() {
   })
 
   await check('Bestand: neue Post kommt an und landet in ihrer Unterhaltung', async () => {
-    const transport = nodemailer.createTransport({ host: HOST, port: 3465, secure: true, tls: { rejectUnauthorized: false } })
+    const transport = nodemailer.createTransport({ host: HOST, port: SMTP_PORT, secure: true, tls: { rejectUnauthorized: false } })
     await transport.sendMail(mail(ANNA, TIM, 'Re: Altes Thema', { messageId: '<alt-3@test.local>', inReplyTo: '<alt-2@test.local>', references: ['<alt-1@test.local>', '<alt-2@test.local>'], text: 'Noch ein Nachtrag.' }))
     transport.close()
     await page.evaluate(() => window.api.sync.refresh())

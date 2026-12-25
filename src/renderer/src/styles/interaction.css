@@ -155,6 +155,7 @@
         transform: rotate(72deg);
         transition-duration: var(--dur-3);
       }
+      & svg[data-icon='link'],
       & svg[data-icon='clock'] {
         transform: rotate(-20deg);
         transition-duration: var(--dur-3);

@@ -3,6 +3,7 @@ import type { Account, ComposeSeed, DraftFailure, DraftRef, MailTemplate, Outgoi
 import { draftFailureOf, draftFailureSentence } from '@shared/types'
 import { toLocalInput } from '@shared/times'
 import { counted, displayName, fileSize, formatAddressFull, parseAddresses } from '../../lib/format'
+import { editorHtml } from '../../lib/richText'
 import type { ComposerHandle } from '../../lib/useWindows'
 import {
   IconCheck,
@@ -24,6 +25,7 @@ import { fileKind } from '../reader/Attachments'
 import { MenuButton, MenuItem } from '../reader/Menu'
 import { TimeMenu } from '../reader/TimeMenu'
 import { AddressField } from './AddressField'
+import { FormatBar } from './FormatBar'
 import { useWindowMotion } from './motion'
 import { WindowControls } from './WindowControls'
 
@@ -152,8 +154,8 @@ export function Composer({
   )
   /** Eingabefeld fuer einen freien Versandtermin; null = nicht sichtbar */
   const [customAt, setCustomAt] = useState<string | null>(null)
-  // Die Schreibmarke im Text. Ein Klick auf "Vorlage" nimmt dem Editor den
-  // Fokus - eingesetzt wird trotzdem dort, wo zuletzt geschrieben wurde.
+  // Die Schreibmarke im Text. Vorlagen und die Menues der Formatleiste nehmen dem
+  // Editor den Fokus - gemeint ist trotzdem die Stelle, an der zuletzt geschrieben wurde.
   const caret = useRef<Range | null>(null)
   const [sending, setSending] = useState(false)
   /** Was sonst schiefging: Senden, ein Anhang, ein Ordner beim Ablegen */
@@ -191,7 +193,7 @@ export function Composer({
     cc: parseAddresses(cc),
     bcc: parseAddresses(bcc),
     subject: subject.trim(),
-    html: editorRef.current?.innerHTML ?? '',
+    html: editorRef.current ? editorHtml(editorRef.current) : '',
     text: editorRef.current?.innerText ?? '',
     attachments: attachments.map(({ size: _size, ...rest }) => rest),
     inReplyTo: seed.inReplyTo,
@@ -417,32 +419,38 @@ export function Composer({
     void addFiles(files, pastedName)
   }
 
-  // ------------------------------------------------------------ Vorlagen
+  // -------------------------------------------- Schreibmarke und Vorlagen
   const rememberCaret = (): void => {
     const selection = window.getSelection()
-    const editor = editorRef.current
-    if (!selection?.rangeCount || !editor) return
+    if (!selection?.rangeCount) return
     const range = selection.getRangeAt(0)
-    if (editor.contains(range.commonAncestorContainer)) caret.current = range.cloneRange()
+    if (editorRef.current?.contains(range.commonAncestorContainer)) caret.current = range.cloneRange()
   }
 
-  const insertTemplate = (template: MailTemplate): void => {
+  const atCaret = (action: () => void): void => {
     const editor = editorRef.current
-    if (!editor) return
-    editor.focus()
     const selection = window.getSelection()
-    if (selection) {
-      const range = caret.current ?? document.createRange()
-      // Ohne gemerkte Stelle: ganz an den Anfang, vor Signatur und Zitat.
-      if (!caret.current) {
-        range.selectNodeContents(editor)
-        range.collapse(true)
-      }
+    if (!editor || !selection) return
+    // Steht die Auswahl noch im Text, bleibt sie unberuehrt: sie neu zu setzen
+    // vergaesse eine eben gewaehlte Schrift, mit der noch nichts getippt ist.
+    const live = selection.rangeCount > 0 && editor.contains(selection.getRangeAt(0).commonAncestorContainer)
+    const range = caret.current ?? document.createRange()
+    // Ohne gemerkte Stelle: ganz an den Anfang, vor Signatur und Zitat.
+    if (!caret.current) {
+      range.selectNodeContents(editor)
+      range.collapse(true)
+    }
+    editor.focus()
+    if (!live) {
       selection.removeAllRanges()
       selection.addRange(range)
     }
-    document.execCommand('insertHTML', false, templateHtml(template.body))
+    action()
     rememberCaret()
+  }
+
+  const insertTemplate = (template: MailTemplate): void => {
+    atCaret(() => document.execCommand('insertHTML', false, templateHtml(template.body)))
     if (!subject.trim() && template.subject) setSubject(template.subject)
   }
 
@@ -634,6 +642,8 @@ export function Composer({
         </div>
       </div>
 
+      <FormatBar editorRef={editorRef} atCaret={atCaret} />
+
       <div
         className="cw-editor compose-editor"
         ref={editorRef}
@@ -643,8 +653,6 @@ export function Composer({
         aria-multiline="true"
         aria-label="Nachrichtentext"
         onBlur={rememberCaret}
-        onKeyUp={rememberCaret}
-        onMouseUp={rememberCaret}
       />
 
       {attachments.length > 0 && (

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { installFonts } from './lib/fonts'
 import './styles/app.css'
 import './styles/reader.css'
 import './styles/list.css'
@@ -24,6 +25,8 @@ window.addEventListener('drop', (event) => {
 
 const container = document.getElementById('root')
 if (!container) throw new Error('Wurzelelement nicht gefunden.')
+
+installFonts()
 
 createRoot(container).render(
   <StrictMode>

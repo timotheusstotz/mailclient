@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import { FONT_FACES } from './fonts'
 
 export interface SanitizeResult {
   html: string
@@ -93,6 +94,7 @@ export function wrapMailDocument(bodyHtml: string): string {
   return `<!doctype html>
 <html><head><meta charset="utf-8">
 <style>
+  ${FONT_FACES}
   /*
     Der Rahmen ist immer so hoch wie sein Inhalt, also gibt es hier nichts
     vertikal zu rollen. Wichtig ist das trotzdem: ein scrollbares Dokument

@@ -463,3 +463,40 @@ export const IconWarn = ({ size, className }: IconProps) =>
     className,
     'warn'
   )
+
+export const IconListBullets = ({ size, className }: IconProps) =>
+  svg(<path d="M6 4h7.6M6 8h7.6M6 12h7.6M2.6 4h.01M2.6 8h.01M2.6 12h.01" />, size, className, 'list-bullets')
+
+export const IconListNumbers = ({ size, className }: IconProps) =>
+  svg(
+    <>
+      <path d="M7 4h6.6M7 8h6.6M7 12h6.6" />
+      <path d="m2 3.2 1.2-.8v4M1.9 10.2c.4-.9 2.1-.8 2.1.3 0 .9-2.1 1.8-2.1 2.9h2.2" strokeWidth="1.3" />
+    </>,
+    size,
+    className,
+    'list-numbers'
+  )
+
+export const IconLink = ({ size, className }: IconProps) =>
+  svg(
+    <>
+      <path d="M6.7 9.3a2.8 2.8 0 0 0 4 0l2.1-2.1a2.8 2.8 0 0 0-4-4l-.9.9" />
+      <path d="M9.3 6.7a2.8 2.8 0 0 0-4 0L3.2 8.8a2.8 2.8 0 0 0 4 4l.9-.9" />
+    </>,
+    size,
+    className,
+    'link'
+  )
+
+/** T mit Kreuz: zurueck zu schlichtem Text. */
+export const IconClearFormat = ({ size, className }: IconProps) =>
+  svg(
+    <>
+      <path d="M2.6 4.4V2.8h9v1.6M7.1 2.8v10M5.4 12.8h3.2" />
+      <path d="m10.8 9.6 3.2 3.2M14 9.6l-3.2 3.2" />
+    </>,
+    size,
+    className,
+    'clear-format'
+  )

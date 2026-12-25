@@ -141,6 +141,13 @@ export function MenuButton({
       case 'ArrowUp':
         focusAt(index < 0 ? -1 : index - 1)
         break
+      // Ein Raster wie die Textfarben laeuft auch mit links und rechts.
+      case 'ArrowRight':
+        if (!inField) focusAt(index + 1)
+        break
+      case 'ArrowLeft':
+        if (!inField) focusAt(index < 0 ? -1 : index - 1)
+        break
       case 'Home':
         if (!inField) focusAt(0)
         break
